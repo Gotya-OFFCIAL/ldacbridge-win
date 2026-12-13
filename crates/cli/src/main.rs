@@ -599,6 +599,24 @@ impl<'a> AclLink<'a> {
         self.ctrl.send_acl(&acl, Duration::from_secs(2))
     }
 
+    /// Drain pending HCI events (notably Number Of Completed Packets) while
+    /// streaming, and fail if the controller reports the ACL link down.
+    fn pump_events(&mut self) -> Result<()> {
+        let handle = self.handle;
+        let mut disconnected = false;
+        self.ctrl.pump_events(Duration::from_millis(0), |event| {
+            if let bt::Event::Other { code: 0x05, params } = event {
+                if params.len() >= 3 && u16::from_le_bytes([params[0], params[1]]) == handle {
+                    disconnected = true;
+                }
+            }
+        })?;
+        if disconnected {
+            bail!("controller reported disconnection for handle 0x{handle:04X}");
+        }
+        Ok(())
+    }
+
     fn recv_l2cap(&mut self, timeout: Duration) -> Result<Option<(u16, Vec<u8>)>> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -1052,6 +1070,7 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 }
                 packet.extend_from_slice(&media);
                 link.send_l2cap(media_remote, &packet)?;
+                link.pump_events()?;
                 seq = seq.wrapping_add(1);
                 timestamp = timestamp.wrapping_add(encoded.frames.max(1) * encoder.pcm_frames_per_codec_frame() as u32);
                 packets += 1;
