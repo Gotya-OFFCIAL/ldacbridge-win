@@ -20,6 +20,13 @@ enum StreamSource {
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum LdacQualityArg {
+    Hq,
+    Sq,
+    Mq,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum StreamCodec {
     Sbc,
     Aac,
@@ -110,6 +117,9 @@ enum Command {
         /// Audio source: a 440 Hz test tone or the default output's WASAPI loopback
         #[arg(long, value_enum, default_value_t = StreamSource::Tone)]
         source: StreamSource,
+        /// LDAC bitrate: hq 990, sq 660, mq 330 kbps
+        #[arg(long, value_enum, default_value_t = LdacQualityArg::Hq)]
+        ldac_quality: LdacQualityArg,
         /// Seconds of audio to send (0 = until Ctrl+C)
         #[arg(long, default_value_t = 5)]
         seconds: u64,
@@ -169,8 +179,8 @@ fn run() -> Result<()> {
         }
         Command::Capture { seconds, out } => capture_test(seconds, out.as_deref()),
         Command::Sdp { address, vid_pid, timeout } => sdp(&address, &vid_pid, timeout, tcp),
-        Command::Stream { address, codec, source, seconds, vid_pid, timeout } => {
-            stream(&address, codec, source, seconds, &vid_pid, timeout, tcp)
+        Command::Stream { address, codec, source, ldac_quality, seconds, vid_pid, timeout } => {
+            stream(&address, codec, source, ldac_quality, seconds, &vid_pid, timeout, tcp)
         }
     }
 }
@@ -838,6 +848,7 @@ fn stream(
     address: &str,
     codec: StreamCodec,
     source: StreamSource,
+    ldac_quality: LdacQualityArg,
     seconds: u64,
     vid_pid: &str,
     timeout_s: u64,
@@ -847,7 +858,7 @@ fn stream(
     use ldacbridge_codec::{AacEncoder, Encoder, SbcEncoder};
 #[cfg(feature = "private-codecs")]
 use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
-    use ldacbridge_ldac_sys::LdacEncoder;
+    use ldacbridge_ldac_sys::{LdacEncoder, LdacQuality};
 
     let remote_addr = parse_bd_addr(address)?;
     let mut ctrl = open(vid_pid, tcp)?;
@@ -944,7 +955,19 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 0xFF,
                 vec![0x2D, 0x01, 0x00, 0x00, 0xAA, 0x00, 0x04, 0x01],
                 96_000,
-                Box::new(LdacEncoder::new(96_000, 2, 1024).map_err(|e| anyhow::anyhow!("LDAC init: {e}"))?),
+                Box::new(
+                    LdacEncoder::new_with_quality(
+                        96_000,
+                        2,
+                        1024,
+                        match ldac_quality {
+                            LdacQualityArg::Hq => LdacQuality::Hq,
+                            LdacQualityArg::Sq => LdacQuality::Sq,
+                            LdacQualityArg::Mq => LdacQuality::Mq,
+                        },
+                    )
+                    .map_err(|e| anyhow::anyhow!("LDAC init: {e}"))?,
+                ),
             ),
         };
         let mut capture = match source {

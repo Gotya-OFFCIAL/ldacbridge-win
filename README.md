@@ -13,6 +13,7 @@ WinUSB 独占的蓝牙棒自建 HCI/L2CAP/SDP/AVDTP 协议栈，把系统声音�
 - **AAC**（Fraunhofer FDK AAC，AAC-LC 256 kbps）
 - WASAPI loopback 采集默认输出设备，线性重采样到 96 kHz 立体声
 - 440 Hz 测试音与系统声音实时推流
+- LDAC 可选 HQ 990 / SQ 660 / MQ 330 kbps（`--ldac-quality`）
 
 公开版不包含 aptX、LHDC V5、aptX Adaptive 等私有/受限组件；这些只存在于
 私有仓的 full 版本。
@@ -47,6 +48,9 @@ ldacbridge stream 01:42:AE:54:8D:CB --codec ldac --source system --seconds 0
 # SBC / AAC
 ldacbridge stream 01:42:AE:54:8D:CB --codec sbc --seconds 3
 ldacbridge stream 01:42:AE:54:8D:CB --codec aac --seconds 3
+
+# LDAC 码率（弱信号耳机建议 sq 660 kbps）
+ldacbridge stream 01:42:AE:54:8D:CB --codec ldac --ldac-quality sq --seconds 10
 ```
 
 注意：WinUSB 独占期间 Windows 自带蓝牙栈不可用；恢复原驱动后 Windows

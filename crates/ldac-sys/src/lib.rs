@@ -218,6 +218,27 @@ mod tests {
 }
 
 
+/// LDAC quality / bitrate mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LdacQuality {
+    /// 990 kbps
+    Hq,
+    /// 660 kbps
+    Sq,
+    /// 330 kbps
+    Mq,
+}
+
+impl LdacQuality {
+    fn eqmid(self) -> i32 {
+        match self {
+            LdacQuality::Hq => LDACBT_EQMID_HQ,
+            LdacQuality::Sq => LDACBT_EQMID_SQ,
+            LdacQuality::Mq => LDACBT_EQMID_MQ,
+        }
+    }
+}
+
 /// [`LdacBt`] behind the shared [`ldacbridge_codec::Encoder`] trait.
 pub struct LdacEncoder {
     inner: LdacBt,
@@ -226,6 +247,15 @@ pub struct LdacEncoder {
 impl LdacEncoder {
     /// 96 kHz stereo, LDAC High quality.
     pub fn new(sample_rate: u32, channels: usize, mtu: u16) -> Result<Self, ldacbridge_codec::EncoderError> {
+        Self::new_with_quality(sample_rate, channels, mtu, LdacQuality::Hq)
+    }
+
+    pub fn new_with_quality(
+        sample_rate: u32,
+        channels: usize,
+        mtu: u16,
+        quality: LdacQuality,
+    ) -> Result<Self, ldacbridge_codec::EncoderError> {
         let mut inner = LdacBt::new().map_err(|e| ldacbridge_codec::EncoderError::Init {
             codec: ldacbridge_codec::CodecKind::Ldac,
             what: e.to_string(),
@@ -236,7 +266,7 @@ impl LdacEncoder {
             LDACBT_CHANNEL_MODE_STEREO
         };
         inner
-            .init_encode(mtu.max(679) as i32, LDACBT_EQMID_HQ, channel_mode, sample_rate as i32)
+            .init_encode(mtu.max(679) as i32, quality.eqmid(), channel_mode, sample_rate as i32)
             .map_err(|e| ldacbridge_codec::EncoderError::Init {
                 codec: ldacbridge_codec::CodecKind::Ldac,
                 what: e.to_string(),
