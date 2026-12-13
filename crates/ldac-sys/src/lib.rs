@@ -57,13 +57,17 @@ mod ffi {
         ) -> c_int;
         pub fn ldacBT_get_error_code(h: HANDLE_LDAC_BT) -> c_int;
         pub fn ldacBT_get_bitrate(h: HANDLE_LDAC_BT) -> c_int;
+        pub fn ldacBT_set_eqmid(h: HANDLE_LDAC_BT, eqmid: c_int) -> c_int;
+        pub fn ldacBT_get_eqmid(h: HANDLE_LDAC_BT) -> c_int;
     }
 }
 
 #[allow(unused_imports)]
-pub use ffi::{LDACBT_CHANNEL_MODE_DUAL_CHANNEL, LDACBT_CHANNEL_MODE_MONO,
-    LDACBT_CHANNEL_MODE_STEREO, LDACBT_EQMID_HQ, LDACBT_EQMID_MQ, LDACBT_EQMID_SQ,
-    LDACBT_ENC_LSU, LDACBT_ENC_STREAM_BUF_SZ, LDAC_FRMHDRBYTES};
+pub use ffi::{
+    LDACBT_CHANNEL_MODE_DUAL_CHANNEL, LDACBT_CHANNEL_MODE_MONO, LDACBT_CHANNEL_MODE_STEREO,
+    LDACBT_ENC_LSU, LDACBT_ENC_STREAM_BUF_SZ, LDACBT_EQMID_HQ, LDACBT_EQMID_MQ, LDACBT_EQMID_SQ,
+    LDAC_FRMHDRBYTES,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -79,8 +83,12 @@ impl std::fmt::Display for Error {
         match *self {
             Error::Alloc => f.write_str("libldac: out of memory"),
             Error::NotInitialized => f.write_str("libldac: handle not initialized"),
-            Error::InputLength { expected, got } => write!(f, "libldac: expected {expected} samples, got {got}"),
-            Error::OutputTooSmall { have, need } => write!(f, "libldac: output {have} < {need} bytes"),
+            Error::InputLength { expected, got } => {
+                write!(f, "libldac: expected {expected} samples, got {got}")
+            }
+            Error::OutputTooSmall { have, need } => {
+                write!(f, "libldac: output {have} < {need} bytes")
+            }
             Error::Ldac(code) => write!(f, "libldac error 0x{code:08X}"),
         }
     }
@@ -108,7 +116,10 @@ impl LdacBt {
     pub fn new() -> Result<Self, Error> {
         let raw = unsafe { ffi::ldacBT_get_handle() };
         NonNull::new(raw)
-            .map(|handle| Self { handle, initialized: false })
+            .map(|handle| Self {
+                handle,
+                initialized: false,
+            })
             .ok_or(Error::Alloc)
     }
 
@@ -145,10 +156,16 @@ impl LdacBt {
             return Err(Error::NotInitialized);
         }
         if pcm.len() != ffi::LDACBT_ENC_LSU * 2 {
-            return Err(Error::InputLength { expected: ffi::LDACBT_ENC_LSU * 2, got: pcm.len() });
+            return Err(Error::InputLength {
+                expected: ffi::LDACBT_ENC_LSU * 2,
+                got: pcm.len(),
+            });
         }
         if out.len() < ffi::LDACBT_ENC_STREAM_BUF_SZ {
-            return Err(Error::OutputTooSmall { have: out.len(), need: ffi::LDACBT_ENC_STREAM_BUF_SZ });
+            return Err(Error::OutputTooSmall {
+                have: out.len(),
+                need: ffi::LDACBT_ENC_STREAM_BUF_SZ,
+            });
         }
         let (mut used, mut written, mut frames) = (0, 0, 0);
         let ret = unsafe {
@@ -178,6 +195,20 @@ impl LdacBt {
     pub fn error_code(&self) -> i32 {
         unsafe { ffi::ldacBT_get_error_code(self.handle.as_ptr()) }
     }
+
+    /// Change the encoder quality mode at the next frame boundary.
+    pub fn set_eqmid(&mut self, eqmid: i32) -> Result<(), Error> {
+        let ret = unsafe { ffi::ldacBT_set_eqmid(self.handle.as_ptr(), eqmid) };
+        if ret == 0 {
+            Ok(())
+        } else {
+            Err(Error::Ldac(ret))
+        }
+    }
+
+    pub fn eqmid(&self) -> i32 {
+        unsafe { ffi::ldacBT_get_eqmid(self.handle.as_ptr()) }
+    }
 }
 
 impl Drop for LdacBt {
@@ -205,7 +236,8 @@ mod tests {
     #[test]
     fn encodes_silence() {
         let mut enc = LdacBt::new().unwrap();
-        enc.init_encode(679, LDACBT_EQMID_HQ, LDACBT_CHANNEL_MODE_STEREO, 96000).unwrap();
+        enc.init_encode(679, LDACBT_EQMID_HQ, LDACBT_CHANNEL_MODE_STEREO, 96000)
+            .unwrap();
         let mut out = [0u8; LDACBT_ENC_STREAM_BUF_SZ];
         let mut bytes = 0;
         for _ in 0..16 {
@@ -216,7 +248,6 @@ mod tests {
         assert_eq!(out[0], 0xAA);
     }
 }
-
 
 /// LDAC quality / bitrate mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,7 +277,11 @@ pub struct LdacEncoder {
 
 impl LdacEncoder {
     /// 96 kHz stereo, LDAC High quality.
-    pub fn new(sample_rate: u32, channels: usize, mtu: u16) -> Result<Self, ldacbridge_codec::EncoderError> {
+    pub fn new(
+        sample_rate: u32,
+        channels: usize,
+        mtu: u16,
+    ) -> Result<Self, ldacbridge_codec::EncoderError> {
         Self::new_with_quality(sample_rate, channels, mtu, LdacQuality::Hq)
     }
 
@@ -266,7 +301,12 @@ impl LdacEncoder {
             LDACBT_CHANNEL_MODE_STEREO
         };
         inner
-            .init_encode(mtu.max(679) as i32, quality.eqmid(), channel_mode, sample_rate as i32)
+            .init_encode(
+                mtu.max(679) as i32,
+                quality.eqmid(),
+                channel_mode,
+                sample_rate as i32,
+            )
             .map_err(|e| ldacbridge_codec::EncoderError::Init {
                 codec: ldacbridge_codec::CodecKind::Ldac,
                 what: e.to_string(),
@@ -293,14 +333,28 @@ impl ldacbridge_codec::Encoder for LdacEncoder {
         pcm: &[i16],
         out: &mut [u8],
     ) -> Result<ldacbridge_codec::Encoded, ldacbridge_codec::EncoderError> {
-        let result = self.inner.encode_i16(pcm, out).map_err(|e| ldacbridge_codec::EncoderError::Encode {
-            codec: ldacbridge_codec::CodecKind::Ldac,
-            what: e.to_string(),
+        let result = self.inner.encode_i16(pcm, out).map_err(|e| {
+            ldacbridge_codec::EncoderError::Encode {
+                codec: ldacbridge_codec::CodecKind::Ldac,
+                what: e.to_string(),
+            }
         })?;
-        Ok(ldacbridge_codec::Encoded { bytes: result.bytes, frames: result.frames })
+        Ok(ldacbridge_codec::Encoded {
+            bytes: result.bytes,
+            frames: result.frames,
+        })
     }
 
     fn bitrate_kbps(&self) -> u32 {
         self.inner.bitrate().max(0) as u32
+    }
+
+    fn set_ldac_quality(&mut self, level: u8) {
+        let eqmid = match level {
+            0 => LDACBT_EQMID_HQ,
+            1 => LDACBT_EQMID_SQ,
+            _ => LDACBT_EQMID_MQ,
+        };
+        let _ = self.inner.set_eqmid(eqmid);
     }
 }

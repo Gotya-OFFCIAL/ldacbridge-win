@@ -21,6 +21,7 @@ enum StreamSource {
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum LdacQualityArg {
+    Auto,
     Hq,
     Sq,
     Mq,
@@ -44,7 +45,11 @@ enum StreamCodec {
 }
 
 #[derive(Parser)]
-#[command(name = "ldacbridge", version, about = "User-mode LDAC transmitter for Windows")]
+#[command(
+    name = "ldacbridge",
+    version,
+    about = "User-mode LDAC transmitter for Windows"
+)]
 struct Cli {
     /// Use an H4-over-TCP virtual controller instead of WinUSB (testing)
     #[arg(long, global = true)]
@@ -117,9 +122,12 @@ enum Command {
         /// Audio source: a 440 Hz test tone or the default output's WASAPI loopback
         #[arg(long, value_enum, default_value_t = StreamSource::Tone)]
         source: StreamSource,
-        /// LDAC bitrate: hq 990, sq 660, mq 330 kbps
-        #[arg(long, value_enum, default_value_t = LdacQualityArg::Hq)]
+        /// LDAC bitrate: auto, hq 990, sq 660, mq 330 kbps
+        #[arg(long, value_enum, default_value_t = LdacQualityArg::Auto)]
         ldac_quality: LdacQualityArg,
+        /// Remember an explicit LDAC quality for this headset (used by auto next time)
+        #[arg(long)]
+        remember_quality: bool,
         /// Seconds of audio to send (0 = until Ctrl+C)
         #[arg(long, default_value_t = 5)]
         seconds: u64,
@@ -172,16 +180,48 @@ fn run() -> Result<()> {
         Command::Adapters => adapters(),
         Command::Probe { vid_pid, json } => probe(&vid_pid, json, tcp),
         Command::Firmware { vid_pid, file } => firmware(&vid_pid, file, tcp),
-        Command::Inquiry { vid_pid, seconds, firmware } => inquiry(&vid_pid, seconds, firmware, tcp),
-        Command::Connect { address, vid_pid, timeout } => connect(&address, &vid_pid, timeout, tcp),
-        Command::Discover { address, vid_pid, timeout, negotiate } => {
-            discover(&address, &vid_pid, timeout, negotiate, tcp)
-        }
+        Command::Inquiry {
+            vid_pid,
+            seconds,
+            firmware,
+        } => inquiry(&vid_pid, seconds, firmware, tcp),
+        Command::Connect {
+            address,
+            vid_pid,
+            timeout,
+        } => connect(&address, &vid_pid, timeout, tcp),
+        Command::Discover {
+            address,
+            vid_pid,
+            timeout,
+            negotiate,
+        } => discover(&address, &vid_pid, timeout, negotiate, tcp),
         Command::Capture { seconds, out } => capture_test(seconds, out.as_deref()),
-        Command::Sdp { address, vid_pid, timeout } => sdp(&address, &vid_pid, timeout, tcp),
-        Command::Stream { address, codec, source, ldac_quality, seconds, vid_pid, timeout } => {
-            stream(&address, codec, source, ldac_quality, seconds, &vid_pid, timeout, tcp)
-        }
+        Command::Sdp {
+            address,
+            vid_pid,
+            timeout,
+        } => sdp(&address, &vid_pid, timeout, tcp),
+        Command::Stream {
+            address,
+            codec,
+            source,
+            ldac_quality,
+            remember_quality,
+            seconds,
+            vid_pid,
+            timeout,
+        } => stream(
+            &address,
+            codec,
+            source,
+            ldac_quality,
+            remember_quality,
+            seconds,
+            &vid_pid,
+            timeout,
+            tcp,
+        ),
     }
 }
 
@@ -201,7 +241,13 @@ fn adapters() -> Result<()> {
             a.id(),
             a.driver.as_deref().unwrap_or("(none)"),
             a.product.as_deref().unwrap_or("(unknown)"),
-            if a.bluetooth_class { "yes" } else if a.known_bluetooth { "known" } else { "no" },
+            if a.bluetooth_class {
+                "yes"
+            } else if a.known_bluetooth {
+                "known"
+            } else {
+                "no"
+            },
             a.instance_id
         );
     }
@@ -257,7 +303,9 @@ impl bt::HciTransport for AnyTransport {
 
 fn open(vid_pid: &str, tcp: Option<&str>) -> Result<bt::Controller<AnyTransport>> {
     if let Some(address) = tcp {
-        return Ok(bt::Controller::new(AnyTransport::Tcp(TcpH4::connect(address)?)));
+        return Ok(bt::Controller::new(AnyTransport::Tcp(TcpH4::connect(
+            address,
+        )?)));
     }
     let (vid, pid) = parse_vid_pid(vid_pid)?;
     let hci = HciUsb::open(vid, pid)
@@ -392,17 +440,27 @@ fn print_local_version(v: &bt::LocalVersion) {
 
 /// LMP subversions Realtek ROM code reports before the patch RAM download.
 fn is_realtek_rom_lmp(lmp_subversion: u16) -> bool {
-    matches!(lmp_subversion, 0x1200 | 0x8723 | 0x8821 | 0x8761 | 0x8822 | 0x8851 | 0x8852)
+    matches!(
+        lmp_subversion,
+        0x1200 | 0x8723 | 0x8821 | 0x8761 | 0x8822 | 0x8851 | 0x8852
+    )
 }
 
 fn firmware(vid_pid: &str, file: Option<PathBuf>, tcp: Option<&str>) -> Result<()> {
     let mut ctrl = open(vid_pid, tcp)?;
     reset(&mut ctrl)?;
     let before = local_version(&mut ctrl)?;
-    println!("Before: Bluetooth {}, HCI revision 0x{:04X}, LMP subversion 0x{:04X}",
-        before.version_name(), before.hci_revision, before.lmp_subversion);
+    println!(
+        "Before: Bluetooth {}, HCI revision 0x{:04X}, LMP subversion 0x{:04X}",
+        before.version_name(),
+        before.hci_revision,
+        before.lmp_subversion
+    );
     if !is_realtek_rom_lmp(before.lmp_subversion) {
-        println!("Firmware already loaded (LMP subversion 0x{:04X}); nothing to do.", before.lmp_subversion);
+        println!(
+            "Firmware already loaded (LMP subversion 0x{:04X}); nothing to do.",
+            before.lmp_subversion
+        );
         return Ok(());
     }
     let result = load_realtek_firmware(&mut ctrl, file)?;
@@ -413,8 +471,12 @@ fn firmware(vid_pid: &str, file: Option<PathBuf>, tcp: Option<&str>) -> Result<(
         result.patch_len,
         result.chunks
     );
-    println!("After:  Bluetooth {}, HCI revision 0x{:04X}, LMP subversion 0x{:04X}",
-        result.after.version_name(), result.after.hci_revision, result.after.lmp_subversion);
+    println!(
+        "After:  Bluetooth {}, HCI revision 0x{:04X}, LMP subversion 0x{:04X}",
+        result.after.version_name(),
+        result.after.hci_revision,
+        result.after.lmp_subversion
+    );
     Ok(())
 }
 
@@ -439,7 +501,10 @@ fn load_realtek_firmware(
 ) -> Result<FirmwareRun> {
     // ROM version: BTstack reads return parameter [1] of 0xFC6D.
     let rom = ctrl.command_ok(OP_RTK_READ_ROM_VERSION, &[], Duration::from_secs(2))?;
-    println!("Read ROM version: status {}, return {:02X?}", rom.status, rom.ret);
+    println!(
+        "Read ROM version: status {}, return {:02X?}",
+        rom.status, rom.ret
+    );
     let rom_version = *rom
         .ret
         .get(1)
@@ -448,8 +513,15 @@ fn load_realtek_firmware(
 
     // The vendor security-project/key query precedes the download in
     // Realtek's reference flow.
-    let card = ctrl.command(OP_RTK_READ_CARD_INFO, &[0x10, 0xA4, 0x0D, 0x00, 0xB0], Duration::from_secs(2))?;
-    println!("Read card info:  status {}, return {:02X?}", card.status, card.ret);
+    let card = ctrl.command(
+        OP_RTK_READ_CARD_INFO,
+        &[0x10, 0xA4, 0x0D, 0x00, 0xB0],
+        Duration::from_secs(2),
+    )?;
+    println!(
+        "Read card info:  status {}, return {:02X?}",
+        card.status, card.ret
+    );
 
     let path = file
         .or_else(bt::find_rtl8761b_firmware)
@@ -475,7 +547,11 @@ fn load_realtek_firmware(
             .command(OP_RTK_DOWNLOAD_FW, params, Duration::from_secs(5))
             .with_context(|| format!("firmware chunk {}/{total} failed", i + 1))?;
         if complete.status != 0 {
-            bail!("firmware chunk {}/{total} returned status 0x{:02X}", i + 1, complete.status);
+            bail!(
+                "firmware chunk {}/{total} returned status 0x{:02X}",
+                i + 1,
+                complete.status
+            );
         }
     }
     reset(ctrl)?;
@@ -496,7 +572,8 @@ fn parse_bd_addr(text: &str) -> Result<[u8; 6]> {
     }
     let mut out = [0u8; 6];
     for (i, part) in parts.iter().enumerate() {
-        out[5 - i] = u8::from_str_radix(part, 16).with_context(|| format!("bad address byte '{part}'"))?;
+        out[5 - i] =
+            u8::from_str_radix(part, 16).with_context(|| format!("bad address byte '{part}'"))?;
     }
     Ok(out)
 }
@@ -521,15 +598,18 @@ fn create_acl(
     while handle.is_none() && Instant::now() < deadline {
         let mut events = Vec::new();
         let remaining = deadline.saturating_duration_since(Instant::now());
-        ctrl.pump_events(remaining.min(Duration::from_millis(500)), |event| match event {
-            bt::Event::Other { code, params } => events.push((code, params.to_vec())),
-            bt::Event::CommandStatus { opcode, status } => {
-                if opcode == 0x0405 && status != 0 {
-                    eprintln!("Create_Connection status 0x{status:02X}");
+        ctrl.pump_events(
+            remaining.min(Duration::from_millis(500)),
+            |event| match event {
+                bt::Event::Other { code, params } => events.push((code, params.to_vec())),
+                bt::Event::CommandStatus { opcode, status } => {
+                    if opcode == 0x0405 && status != 0 {
+                        eprintln!("Create_Connection status 0x{status:02X}");
+                    }
                 }
-            }
-            _ => {}
-        })?;
+                _ => {}
+            },
+        )?;
         for (code, params) in events {
             match code {
                 0x03 => {
@@ -586,7 +666,10 @@ fn connect(address: &str, vid_pid: &str, timeout_s: u64, tcp: Option<&str>) -> R
     println!("Creating ACL connection to {address} ...");
     let handle = create_acl(&mut ctrl, remote, timeout_s)?;
     std::thread::sleep(Duration::from_millis(300));
-    ctrl.send_packet(&bt::command(0x0406, &[handle as u8, (handle >> 8) as u8, 0x13]), Duration::from_secs(2))?;
+    ctrl.send_packet(
+        &bt::command(0x0406, &[handle as u8, (handle >> 8) as u8, 0x13]),
+        Duration::from_secs(2),
+    )?;
     println!("Disconnected handle 0x{handle:04X}");
     Ok(())
 }
@@ -600,7 +683,11 @@ struct AclLink<'a> {
 
 impl<'a> AclLink<'a> {
     fn new(ctrl: &'a mut bt::Controller<AnyTransport>, handle: u16) -> Self {
-        Self { ctrl, handle, reassembler: bt::l2cap::AclReassembler::new() }
+        Self {
+            ctrl,
+            handle,
+            reassembler: bt::l2cap::AclReassembler::new(),
+        }
     }
 
     fn send_l2cap(&mut self, cid: u16, payload: &[u8]) -> Result<()> {
@@ -609,8 +696,8 @@ impl<'a> AclLink<'a> {
         self.ctrl.send_acl(&acl, Duration::from_secs(2))
     }
 
-    /// Drain pending HCI events (notably Number Of Completed Packets) while
-    /// streaming, and fail if the controller reports the ACL link down.
+    /// Drain pending HCI events while streaming, and fail if the controller
+    /// reports the ACL link down.
     fn pump_events(&mut self) -> Result<()> {
         let handle = self.handle;
         let mut disconnected = false;
@@ -662,15 +749,22 @@ fn open_l2cap_channel(link: &mut AclLink<'_>, psm: u16, local_cid: u16) -> Resul
     let mut data = Vec::with_capacity(4);
     data.extend_from_slice(&psm.to_le_bytes());
     data.extend_from_slice(&local_cid.to_le_bytes());
-    link.send_l2cap(bt::l2cap::CID_SIGNALING, &bt::l2cap::build_signal(bt::l2cap::SIGNAL_CONNECTION_REQUEST, id, &data))?;
+    link.send_l2cap(
+        bt::l2cap::CID_SIGNALING,
+        &bt::l2cap::build_signal(bt::l2cap::SIGNAL_CONNECTION_REQUEST, id, &data),
+    )?;
 
     let mut remote_cid = None;
     let mut config_sent = false;
     let mut our_config_done = false;
     let mut their_config_done = false;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while (remote_cid.is_none() || !our_config_done || !their_config_done) && Instant::now() < deadline {
-        let Some((cid, payload)) = link.recv_l2cap(Duration::from_millis(500))? else { continue };
+    while (remote_cid.is_none() || !our_config_done || !their_config_done)
+        && Instant::now() < deadline
+    {
+        let Some((cid, payload)) = link.recv_l2cap(Duration::from_millis(500))? else {
+            continue;
+        };
         if cid != bt::l2cap::CID_SIGNALING {
             eprintln!("note: non-signaling L2CAP packet before channel open: CID 0x{cid:04X}");
             continue;
@@ -678,7 +772,9 @@ fn open_l2cap_channel(link: &mut AclLink<'_>, psm: u16, local_cid: u16) -> Resul
         for signal in bt::l2cap::parse_signals(&payload) {
             match signal.code {
                 bt::l2cap::SIGNAL_CONNECTION_RESPONSE if signal.id == id => {
-                    if let Some((dcid, scid, result, status)) = bt::l2cap::parse_connection_response(&signal.data) {
+                    if let Some((dcid, scid, result, status)) =
+                        bt::l2cap::parse_connection_response(&signal.data)
+                    {
                         println!("L2CAP Connection Response: DCID 0x{dcid:04X}, SCID 0x{scid:04X}, result {result}, status {status}");
                         if result == bt::l2cap::CONNECTION_SUCCESS {
                             remote_cid = Some(dcid);
@@ -692,14 +788,19 @@ fn open_l2cap_channel(link: &mut AclLink<'_>, psm: u16, local_cid: u16) -> Resul
                         // The response's source CID is the remote channel's
                         // own CID (the one it sent in its connection request),
                         // not the destination CID of this request.
-                        let remote = remote_cid.context("configuration request before connection response")?;
+                        let remote = remote_cid
+                            .context("configuration request before connection response")?;
                         let mut response = Vec::with_capacity(6);
                         response.extend_from_slice(&remote.to_le_bytes());
                         response.extend_from_slice(&0u16.to_le_bytes()); // flags
                         response.extend_from_slice(&0u16.to_le_bytes()); // success
                         link.send_l2cap(
                             bt::l2cap::CID_SIGNALING,
-                            &bt::l2cap::build_signal(bt::l2cap::SIGNAL_CONFIGURATION_RESPONSE, signal.id, &response),
+                            &bt::l2cap::build_signal(
+                                bt::l2cap::SIGNAL_CONFIGURATION_RESPONSE,
+                                signal.id,
+                                &response,
+                            ),
                         )?;
                         their_config_done = true;
                         println!("L2CAP Configuration Request accepted");
@@ -763,6 +864,49 @@ fn wait_avdtp_response(
     bail!("timed out waiting for AVDTP signal 0x{signal_id:02X} response")
 }
 
+fn quality_profile_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("LDACBridge").join("devices.json"))
+}
+
+fn load_quality_profile(address: &str) -> Option<u8> {
+    let path = quality_profile_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let map: BTreeMap<String, String> = serde_json::from_str(&text).ok()?;
+    match map.get(address).map(String::as_str) {
+        Some("hq") => Some(0),
+        Some("sq") => Some(1),
+        Some("mq") => Some(2),
+        _ => None,
+    }
+}
+
+fn save_quality_profile(address: &str, level: u8) {
+    let Some(path) = quality_profile_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut map: BTreeMap<String, String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    map.insert(
+        address.to_string(),
+        match level {
+            0 => "hq",
+            1 => "sq",
+            _ => "mq",
+        }
+        .to_string(),
+    );
+    if let Ok(text) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
 fn discover_codec(
     link: &mut AclLink<'_>,
     remote_cid: u16,
@@ -770,12 +914,20 @@ fn discover_codec(
     want: ldacbridge_codec::CodecKind,
 ) -> Result<(u8, bt::avdtp::MediaCodec)> {
     link.send_l2cap(remote_cid, &bt::avdtp::discover_command(1))?;
-    let body = wait_avdtp_response(link, local_cid, bt::avdtp::SIGNAL_DISCOVER, Duration::from_secs(5))?;
+    let body = wait_avdtp_response(
+        link,
+        local_cid,
+        bt::avdtp::SIGNAL_DISCOVER,
+        Duration::from_secs(5),
+    )?;
     let seps = bt::avdtp::parse_discover(&body);
     println!("AVDTP: {} sink endpoint(s)", seps.len());
     for sep in seps.iter().filter(|s| !s.in_use) {
         let label = (sep.seid & 0x0F) + 2;
-        link.send_l2cap(remote_cid, &bt::avdtp::get_capabilities_command(label, sep.seid))?;
+        link.send_l2cap(
+            remote_cid,
+            &bt::avdtp::get_capabilities_command(label, sep.seid),
+        )?;
         let caps = wait_avdtp_response(
             link,
             local_cid,
@@ -786,34 +938,58 @@ fn discover_codec(
             if cap.category != 0x07 {
                 continue;
             }
-            let Some(codec) = bt::avdtp::parse_media_codec(&cap.data) else { continue };
+            let Some(codec) = bt::avdtp::parse_media_codec(&cap.data) else {
+                continue;
+            };
             let matches = match (&codec, want) {
                 (bt::avdtp::MediaCodec::Sbc(_), ldacbridge_codec::CodecKind::Sbc) => true,
                 (bt::avdtp::MediaCodec::Aac(_), ldacbridge_codec::CodecKind::Aac) => true,
                 (bt::avdtp::MediaCodec::Ldac(_), ldacbridge_codec::CodecKind::Ldac) => true,
                 #[cfg(feature = "private-codecs")]
                 (
-                    bt::avdtp::MediaCodec::Vendor { vendor_id, codec_id, .. },
+                    bt::avdtp::MediaCodec::Vendor {
+                        vendor_id,
+                        codec_id,
+                        ..
+                    },
                     ldacbridge_codec::CodecKind::Aptx,
                 ) => *vendor_id == 0x0000_004F && *codec_id == 0x0001,
                 #[cfg(feature = "private-codecs")]
                 (
-                    bt::avdtp::MediaCodec::Vendor { vendor_id, codec_id, .. },
+                    bt::avdtp::MediaCodec::Vendor {
+                        vendor_id,
+                        codec_id,
+                        ..
+                    },
                     ldacbridge_codec::CodecKind::AptxHd,
                 ) => *vendor_id == 0x0000_00D7 && *codec_id == 0x0024,
                 #[cfg(feature = "private-codecs")]
                 (
-                    bt::avdtp::MediaCodec::Vendor { vendor_id, codec_id, .. },
+                    bt::avdtp::MediaCodec::Vendor {
+                        vendor_id,
+                        codec_id,
+                        ..
+                    },
                     ldacbridge_codec::CodecKind::AptxLl,
-                ) => (*vendor_id == 0x0000_000A || *vendor_id == 0x0000_00D7) && *codec_id == 0x0002,
+                ) => {
+                    (*vendor_id == 0x0000_000A || *vendor_id == 0x0000_00D7) && *codec_id == 0x0002
+                }
                 #[cfg(feature = "private-codecs")]
                 (
-                    bt::avdtp::MediaCodec::Vendor { vendor_id, codec_id, .. },
+                    bt::avdtp::MediaCodec::Vendor {
+                        vendor_id,
+                        codec_id,
+                        ..
+                    },
                     ldacbridge_codec::CodecKind::LhdcV5,
                 ) => *vendor_id == 0x0000_053A && *codec_id == 0x4C35,
                 #[cfg(feature = "private-codecs")]
                 (
-                    bt::avdtp::MediaCodec::Vendor { vendor_id, codec_id, .. },
+                    bt::avdtp::MediaCodec::Vendor {
+                        vendor_id,
+                        codec_id,
+                        ..
+                    },
                     ldacbridge_codec::CodecKind::AptxAdaptive,
                 ) => *vendor_id == 0x0000_00D7 && *codec_id == 0x00AD,
                 _ => false,
@@ -821,15 +997,28 @@ fn discover_codec(
             if matches {
                 match &codec {
                     bt::avdtp::MediaCodec::Sbc(info) => {
-                        println!("AVDTP: SBC endpoint SEID {} capabilities {:02X?}", sep.seid, info)
+                        println!(
+                            "AVDTP: SBC endpoint SEID {} capabilities {:02X?}",
+                            sep.seid, info
+                        )
                     }
                     bt::avdtp::MediaCodec::Aac(info) => {
-                        println!("AVDTP: AAC endpoint SEID {} capabilities {:02X?}", sep.seid, info)
+                        println!(
+                            "AVDTP: AAC endpoint SEID {} capabilities {:02X?}",
+                            sep.seid, info
+                        )
                     }
                     bt::avdtp::MediaCodec::Ldac(info) => {
-                        println!("AVDTP: LDAC endpoint SEID {} capabilities {:02X?}", sep.seid, info)
+                        println!(
+                            "AVDTP: LDAC endpoint SEID {} capabilities {:02X?}",
+                            sep.seid, info
+                        )
                     }
-                    bt::avdtp::MediaCodec::Vendor { vendor_id, codec_id, info } => {
+                    bt::avdtp::MediaCodec::Vendor {
+                        vendor_id,
+                        codec_id,
+                        info,
+                    } => {
                         println!(
                             "AVDTP: vendor endpoint SEID {} vendor 0x{vendor_id:08X} codec 0x{codec_id:04X} info {:02X?}",
                             sep.seid, info
@@ -849,16 +1038,17 @@ fn stream(
     codec: StreamCodec,
     source: StreamSource,
     ldac_quality: LdacQualityArg,
+    remember_quality: bool,
     seconds: u64,
     vid_pid: &str,
     timeout_s: u64,
     tcp: Option<&str>,
 ) -> Result<()> {
-    use std::f32::consts::PI;
     use ldacbridge_codec::{AacEncoder, Encoder, SbcEncoder};
-#[cfg(feature = "private-codecs")]
-use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
+    #[cfg(feature = "private-codecs")]
+    use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
     use ldacbridge_ldac_sys::{LdacEncoder, LdacQuality};
+    use std::f32::consts::PI;
 
     let remote_addr = parse_bd_addr(address)?;
     let mut ctrl = open(vid_pid, tcp)?;
@@ -870,6 +1060,17 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
         let (remote_cid, local_cid) = open_l2cap_channel(&mut link, bt::l2cap::PSM_AVDTP, 0x0080)?;
         println!("AVDTP signaling channel: local 0x{local_cid:04X}, remote 0x{remote_cid:04X}");
 
+        let profile_level = if matches!(ldac_quality, LdacQualityArg::Auto) {
+            load_quality_profile(address)
+        } else {
+            None
+        };
+        let effective_quality = match ldac_quality {
+            LdacQualityArg::Auto => profile_level.unwrap_or(0),
+            LdacQualityArg::Hq => 0,
+            LdacQualityArg::Sq => 1,
+            LdacQualityArg::Mq => 2,
+        };
         let (want, media_type, codec_type, codec_info, sample_rate, mut encoder): (
             ldacbridge_codec::CodecKind,
             u8,
@@ -884,7 +1085,9 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 0x00,
                 vec![0x11, 0x15, 0x02, 0x35],
                 48_000,
-                Box::new(SbcEncoder::new(48_000, 2, 53).map_err(|e| anyhow::anyhow!("SBC init: {e}"))?),
+                Box::new(
+                    SbcEncoder::new(48_000, 2, 53).map_err(|e| anyhow::anyhow!("SBC init: {e}"))?,
+                ),
             ),
             #[cfg(feature = "private-codecs")]
             StreamCodec::Aptx => (
@@ -893,7 +1096,10 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 0xFF,
                 vec![0x4F, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12],
                 48_000,
-                Box::new(AptxEncoder::new(ldacbridge_codec::CodecKind::Aptx, 48_000, 2).map_err(|e| anyhow::anyhow!("aptX init: {e}"))?),
+                Box::new(
+                    AptxEncoder::new(ldacbridge_codec::CodecKind::Aptx, 48_000, 2)
+                        .map_err(|e| anyhow::anyhow!("aptX init: {e}"))?,
+                ),
             ),
             #[cfg(feature = "private-codecs")]
             StreamCodec::AptxHd => (
@@ -902,7 +1108,10 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 0xFF,
                 vec![0xD7, 0x00, 0x00, 0x00, 0x24, 0x00, 0x12, 0, 0, 0, 0],
                 48_000,
-                Box::new(AptxEncoder::new(ldacbridge_codec::CodecKind::AptxHd, 48_000, 2).map_err(|e| anyhow::anyhow!("aptX HD init: {e}"))?),
+                Box::new(
+                    AptxEncoder::new(ldacbridge_codec::CodecKind::AptxHd, 48_000, 2)
+                        .map_err(|e| anyhow::anyhow!("aptX HD init: {e}"))?,
+                ),
             ),
             #[cfg(feature = "private-codecs")]
             StreamCodec::AptxLl => (
@@ -911,7 +1120,10 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 0xFF,
                 vec![0x0A, 0x00, 0x00, 0x00, 0x02, 0x00, 0x12, 0x00],
                 48_000,
-                Box::new(AptxEncoder::new(ldacbridge_codec::CodecKind::AptxLl, 48_000, 2).map_err(|e| anyhow::anyhow!("aptX LL init: {e}"))?),
+                Box::new(
+                    AptxEncoder::new(ldacbridge_codec::CodecKind::AptxLl, 48_000, 2)
+                        .map_err(|e| anyhow::anyhow!("aptX LL init: {e}"))?,
+                ),
             ),
             StreamCodec::Aac => (
                 ldacbridge_codec::CodecKind::Aac,
@@ -927,9 +1139,9 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 0x00,
                 0xFF,
                 vec![
-                    0xD7, 0x00, 0x00, 0x00, 0xAD, 0x00, 0x12, 0x02, 0x50, 0x64, 0x64, 0x64,
-                    0xFF, 0xFF, 0x00, 0x00, 0xAA, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                    0, 0, 0, 0, 0, 0, 0, 0,
+                    0xD7, 0x00, 0x00, 0x00, 0xAD, 0x00, 0x12, 0x02, 0x50, 0x64, 0x64, 0x64, 0xFF,
+                    0xFF, 0x00, 0x00, 0xAA, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0,
                 ],
                 48_000,
                 Box::new(
@@ -942,7 +1154,9 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 ldacbridge_codec::CodecKind::LhdcV5,
                 0x00,
                 0xFF,
-                vec![0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x10, 0x02, 0x11, 0x00, 0x00],
+                vec![
+                    0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x10, 0x02, 0x11, 0x00, 0x00,
+                ],
                 48_000,
                 Box::new(
                     LhdcV5Encoder::new(48_000, 2, 1021, 7)
@@ -960,16 +1174,34 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                         96_000,
                         2,
                         1024,
-                        match ldac_quality {
-                            LdacQualityArg::Hq => LdacQuality::Hq,
-                            LdacQualityArg::Sq => LdacQuality::Sq,
-                            LdacQualityArg::Mq => LdacQuality::Mq,
+                        match effective_quality {
+                            0 => LdacQuality::Hq,
+                            1 => LdacQuality::Sq,
+                            _ => LdacQuality::Mq,
                         },
                     )
                     .map_err(|e| anyhow::anyhow!("LDAC init: {e}"))?,
                 ),
             ),
         };
+        if matches!(codec, StreamCodec::Ldac) {
+            encoder.set_ldac_quality(effective_quality);
+            if matches!(ldac_quality, LdacQualityArg::Auto) {
+                if let Some(level) = profile_level {
+                    println!(
+                        "LDAC auto: saved profile {}",
+                        match level {
+                            0 => "HQ 990 kbps",
+                            1 => "SQ 660 kbps",
+                            _ => "MQ 330 kbps",
+                        }
+                    );
+                }
+            } else if remember_quality {
+                save_quality_profile(address, effective_quality);
+                println!("LDAC: saved quality profile for {address}");
+            }
+        }
         let mut capture = match source {
             StreamSource::Tone => None,
             StreamSource::System => {
@@ -994,7 +1226,12 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
             remote_cid,
             &bt::avdtp::set_configuration_command(3, seid, 1, media_type, codec_type, &codec_info),
         )?;
-        wait_avdtp_response(&mut link, local_cid, bt::avdtp::SIGNAL_SET_CONFIGURATION, Duration::from_secs(5))?;
+        wait_avdtp_response(
+            &mut link,
+            local_cid,
+            bt::avdtp::SIGNAL_SET_CONFIGURATION,
+            Duration::from_secs(5),
+        )?;
         println!(
             "SetConfiguration: {} {} kHz / stereo accepted",
             want.name(),
@@ -1002,17 +1239,32 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
         );
 
         link.send_l2cap(remote_cid, &bt::avdtp::open_command(4, seid))?;
-        wait_avdtp_response(&mut link, local_cid, bt::avdtp::SIGNAL_OPEN, Duration::from_secs(5))?;
+        wait_avdtp_response(
+            &mut link,
+            local_cid,
+            bt::avdtp::SIGNAL_OPEN,
+            Duration::from_secs(5),
+        )?;
         println!("AVDTP Open accepted");
 
-        let (media_remote, media_local) = open_l2cap_channel(&mut link, bt::l2cap::PSM_AVDTP, 0x0081)?;
+        let (media_remote, media_local) =
+            open_l2cap_channel(&mut link, bt::l2cap::PSM_AVDTP, 0x0081)?;
         println!("AVDTP media channel: local 0x{media_local:04X}, remote 0x{media_remote:04X}");
 
         link.send_l2cap(remote_cid, &bt::avdtp::start_command(5, &[seid]))?;
-        wait_avdtp_response(&mut link, local_cid, bt::avdtp::SIGNAL_START, Duration::from_secs(5))?;
+        wait_avdtp_response(
+            &mut link,
+            local_cid,
+            bt::avdtp::SIGNAL_START,
+            Duration::from_secs(5),
+        )?;
         println!(
             "AVDTP Start accepted; {} for {seconds}s at {} kbps ...",
-            if matches!(source, StreamSource::System) { "streaming system audio" } else { "streaming 440 Hz" },
+            if matches!(source, StreamSource::System) {
+                "streaming system audio"
+            } else {
+                "streaming 440 Hz"
+            },
             encoder.bitrate_kbps()
         );
 
@@ -1028,7 +1280,11 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
         let mut stats_at = Instant::now();
         let mut stats_packets = 0u64;
         let mut produced_frames = 0u64;
-        let total_frames = if seconds == 0 { u64::MAX } else { seconds.saturating_mul(sample_rate as u64) };
+        let total_frames = if seconds == 0 {
+            u64::MAX
+        } else {
+            seconds.saturating_mul(sample_rate as u64)
+        };
         let stream_started = Instant::now();
         let block_duration = Duration::from_secs_f64(frames_per_encode as f64 / sample_rate as f64);
         let mut next = Instant::now();
@@ -1095,7 +1351,9 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 link.send_l2cap(media_remote, &packet)?;
                 link.pump_events()?;
                 seq = seq.wrapping_add(1);
-                timestamp = timestamp.wrapping_add(encoded.frames.max(1) * encoder.pcm_frames_per_codec_frame() as u32);
+                timestamp = timestamp.wrapping_add(
+                    encoded.frames.max(1) * encoder.pcm_frames_per_codec_frame() as u32,
+                );
                 packets += 1;
                 encoded_bytes += encoded.bytes as u64;
                 stats_packets += 1;
@@ -1124,21 +1382,38 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
                 }
             }
         }
-        println!("Sent {packets} {} media packets ({encoded_bytes} bytes)", want.name());
+        println!(
+            "Sent {packets} {} media packets ({encoded_bytes} bytes)",
+            want.name()
+        );
 
         link.send_l2cap(remote_cid, &bt::avdtp::suspend_command(6, &[seid]))?;
-        wait_avdtp_response(&mut link, local_cid, bt::avdtp::SIGNAL_SUSPEND, Duration::from_secs(5))?;
+        wait_avdtp_response(
+            &mut link,
+            local_cid,
+            bt::avdtp::SIGNAL_SUSPEND,
+            Duration::from_secs(5),
+        )?;
         link.send_l2cap(remote_cid, &bt::avdtp::close_command(7, seid))?;
-        wait_avdtp_response(&mut link, local_cid, bt::avdtp::SIGNAL_CLOSE, Duration::from_secs(5))?;
+        wait_avdtp_response(
+            &mut link,
+            local_cid,
+            bt::avdtp::SIGNAL_CLOSE,
+            Duration::from_secs(5),
+        )?;
         println!("Stream suspended and closed");
     }
-    ctrl.send_packet(&bt::command(0x0406, &[handle as u8, (handle >> 8) as u8, 0x13]), Duration::from_secs(2))?;
+    ctrl.send_packet(
+        &bt::command(0x0406, &[handle as u8, (handle >> 8) as u8, 0x13]),
+        Duration::from_secs(2),
+    )?;
     println!("Disconnected handle 0x{handle:04X}");
     Ok(())
 }
 
 fn capture_test(seconds: u64, out: Option<&str>) -> Result<()> {
-    let mut capture = ldacbridge_audio_capture::LoopbackCapture::open().context("WASAPI loopback capture")?;
+    let mut capture =
+        ldacbridge_audio_capture::LoopbackCapture::open().context("WASAPI loopback capture")?;
     let info = capture.info().clone();
     println!(
         "WASAPI loopback: {} ({} Hz, {} ch, {} bit, {})",
@@ -1203,7 +1478,10 @@ fn sdp(address: &str, vid_pid: &str, timeout_s: u64, tcp: Option<&str>) -> Resul
         let mut link = AclLink::new(&mut ctrl, handle);
         let (remote_cid, local_cid) = open_l2cap_channel(&mut link, bt::sdp::SDP_PSM, 0x0090)?;
         println!("SDP channel open: local CID 0x{local_cid:04X}, remote CID 0x{remote_cid:04X}");
-        link.send_l2cap(remote_cid, &bt::sdp::service_search_request(1, bt::sdp::UUID_A2DP_SINK, 1))?;
+        link.send_l2cap(
+            remote_cid,
+            &bt::sdp::service_search_request(1, bt::sdp::UUID_A2DP_SINK, 1),
+        )?;
         let mut response = None;
         let deadline = Instant::now() + Duration::from_secs(10);
         while response.is_none() && Instant::now() < deadline {
@@ -1225,12 +1503,21 @@ fn sdp(address: &str, vid_pid: &str, timeout_s: u64, tcp: Option<&str>) -> Resul
             bail!("remote does not advertise the A2DP Sink service");
         }
     }
-    ctrl.send_packet(&bt::command(0x0406, &[handle as u8, (handle >> 8) as u8, 0x13]), Duration::from_secs(2))?;
+    ctrl.send_packet(
+        &bt::command(0x0406, &[handle as u8, (handle >> 8) as u8, 0x13]),
+        Duration::from_secs(2),
+    )?;
     println!("Disconnected handle 0x{handle:04X}");
     Ok(())
 }
 
-fn discover(address: &str, vid_pid: &str, timeout_s: u64, negotiate: bool, tcp: Option<&str>) -> Result<()> {
+fn discover(
+    address: &str,
+    vid_pid: &str,
+    timeout_s: u64,
+    negotiate: bool,
+    tcp: Option<&str>,
+) -> Result<()> {
     let remote_addr = parse_bd_addr(address)?;
     let mut ctrl = open(vid_pid, tcp)?;
     reset(&mut ctrl)?;
@@ -1251,9 +1538,11 @@ fn discover(address: &str, vid_pid: &str, timeout_s: u64, negotiate: bool, tcp: 
                     continue;
                 }
                 if payload.len() >= 2 {
-                    let (label, msg_type, _packet_type) = bt::avdtp::parse_signal_header(payload[0]);
+                    let (label, msg_type, _packet_type) =
+                        bt::avdtp::parse_signal_header(payload[0]);
                     println!("AVDTP response: label {label}, message type {msg_type}");
-                    if payload[1] == bt::avdtp::SIGNAL_DISCOVER && msg_type == bt::avdtp::MSG_ACCEPT {
+                    if payload[1] == bt::avdtp::SIGNAL_DISCOVER && msg_type == bt::avdtp::MSG_ACCEPT
+                    {
                         response = Some(payload[2..].to_vec());
                     }
                 }
@@ -1281,7 +1570,12 @@ fn discover(address: &str, vid_pid: &str, timeout_s: u64, negotiate: bool, tcp: 
                 remote_cid,
                 &bt::avdtp::get_capabilities_command(label, sep.seid),
             )?;
-            let caps = wait_avdtp_response(&mut link, local_cid, bt::avdtp::SIGNAL_GET_CAPABILITIES, Duration::from_secs(5))?;
+            let caps = wait_avdtp_response(
+                &mut link,
+                local_cid,
+                bt::avdtp::SIGNAL_GET_CAPABILITIES,
+                Duration::from_secs(5),
+            )?;
             println!("SEID {} capabilities:", sep.seid);
             for cap in bt::avdtp::parse_capabilities(&caps) {
                 if cap.category == 0x07 {
@@ -1324,17 +1618,30 @@ fn discover(address: &str, vid_pid: &str, timeout_s: u64, negotiate: bool, tcp: 
                 remote_cid,
                 &bt::avdtp::set_configuration_command(3, seid, 1, 0x00, 0xFF, &codec_info),
             )?;
-            wait_avdtp_response(&mut link, local_cid, bt::avdtp::SIGNAL_SET_CONFIGURATION, Duration::from_secs(5))
-                .context("SetConfiguration")?;
+            wait_avdtp_response(
+                &mut link,
+                local_cid,
+                bt::avdtp::SIGNAL_SET_CONFIGURATION,
+                Duration::from_secs(5),
+            )
+            .context("SetConfiguration")?;
             println!("SetConfiguration accepted for LDAC SEID {seid} (96 kHz / stereo)");
 
             link.send_l2cap(remote_cid, &bt::avdtp::open_command(4, seid))?;
-            wait_avdtp_response(&mut link, local_cid, bt::avdtp::SIGNAL_OPEN, Duration::from_secs(5))
-                .context("Open")?;
+            wait_avdtp_response(
+                &mut link,
+                local_cid,
+                bt::avdtp::SIGNAL_OPEN,
+                Duration::from_secs(5),
+            )
+            .context("Open")?;
             println!("AVDTP Open accepted for SEID {seid}");
         }
     }
-    ctrl.send_packet(&bt::command(0x0406, &[handle as u8, (handle >> 8) as u8, 0x13]), Duration::from_secs(2))?;
+    ctrl.send_packet(
+        &bt::command(0x0406, &[handle as u8, (handle >> 8) as u8, 0x13]),
+        Duration::from_secs(2),
+    )?;
     println!("Disconnected handle 0x{handle:04X}");
     Ok(())
 }
@@ -1355,7 +1662,10 @@ fn inquiry(vid_pid: &str, seconds: u64, with_firmware: bool, tcp: Option<&str>) 
         println!("Before: LMP subversion 0x{:04X}", before.lmp_subversion);
         if is_realtek_rom_lmp(before.lmp_subversion) {
             let run = load_realtek_firmware(&mut ctrl, None)?;
-            println!("Firmware loaded: {} bytes; after LMP subversion 0x{:04X}", run.patch_len, run.after.lmp_subversion);
+            println!(
+                "Firmware loaded: {} bytes; after LMP subversion 0x{:04X}",
+                run.patch_len, run.after.lmp_subversion
+            );
         } else {
             println!("Firmware already loaded; nothing to do.");
         }
@@ -1411,7 +1721,12 @@ fn inquiry(vid_pid: &str, seconds: u64, with_firmware: bool, tcp: Option<&str>) 
                                     d.class = class;
                                     d.rssi = rssi;
                                 })
-                                .or_insert(FoundDevice { addr: addr_text, class, rssi, name: None });
+                                .or_insert(FoundDevice {
+                                    addr: addr_text,
+                                    class,
+                                    rssi,
+                                    name: None,
+                                });
                         }
                     }
                     0x2F => {
@@ -1435,7 +1750,8 @@ fn inquiry(vid_pid: &str, seconds: u64, with_firmware: bool, tcp: Option<&str>) 
                                 }
                                 let ad_type = params[p + 1];
                                 if ad_type == 0x08 || ad_type == 0x09 {
-                                    let name = String::from_utf8_lossy(&params[p + 2..p + 1 + len]).to_string();
+                                    let name = String::from_utf8_lossy(&params[p + 2..p + 1 + len])
+                                        .to_string();
                                     if let Some(d) = devices.get_mut(&addr) {
                                         d.name = Some(name);
                                     }

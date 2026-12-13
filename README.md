@@ -49,8 +49,11 @@ ldacbridge stream 01:42:AE:54:8D:CB --codec ldac --source system --seconds 0
 ldacbridge stream 01:42:AE:54:8D:CB --codec sbc --seconds 3
 ldacbridge stream 01:42:AE:54:8D:CB --codec aac --seconds 3
 
-# LDAC 码率（弱信号耳机建议 sq 660 kbps）
-ldacbridge stream 01:42:AE:54:8D:CB --codec ldac --ldac-quality sq --seconds 10
+# 自动码率：按耳机地址读取已保存档位（未保存时默认 HQ）
+ldacbridge stream 01:42:AE:54:8D:CB --codec ldac --ldac-quality auto --seconds 10
+
+# 手动指定并记住该耳机的档位（之后 auto 会使用）
+ldacbridge stream 01:42:AE:54:8D:CB --codec ldac --ldac-quality sq --remember-quality --seconds 10
 ```
 
 注意：WinUSB 独占期间 Windows 自带蓝牙栈不可用；恢复原驱动后 Windows

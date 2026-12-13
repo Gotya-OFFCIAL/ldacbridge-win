@@ -112,6 +112,9 @@ pub trait Encoder: Send {
     fn uses_rtp(&self) -> bool {
         true
     }
+
+    /// LDAC-only: 0 = HQ, 1 = SQ, 2 = MQ. Other codecs ignore it.
+    fn set_ldac_quality(&mut self, _level: u8) {}
 }
 
 /// Convenience wrapper over the Bluedroid SBC encoder (16 blocks,
@@ -141,7 +144,12 @@ impl SbcEncoder {
             bitpool,
         };
         let inner = sbc::SbcFrameEncoder::new(config)?;
-        Ok(Self { inner, channels, sample_rate, frames_per_packet: 8 })
+        Ok(Self {
+            inner,
+            channels,
+            sample_rate,
+            frames_per_packet: 8,
+        })
     }
 }
 
@@ -167,7 +175,10 @@ impl Encoder for SbcEncoder {
         let frame_bytes = self.inner.max_frame_len();
         let needed = self.pcm_frames_per_encode() * self.channels;
         if pcm.len() != needed {
-            return Err(EncoderError::InputLength { expected: needed, got: pcm.len() });
+            return Err(EncoderError::InputLength {
+                expected: needed,
+                got: pcm.len(),
+            });
         }
         if out.len() < frame_bytes * self.frames_per_packet {
             return Err(EncoderError::OutputTooSmall {
@@ -178,9 +189,10 @@ impl Encoder for SbcEncoder {
         for frame in 0..self.frames_per_packet {
             let pcm_at = frame * frame_samples;
             let out_at = frame * frame_bytes;
-            let written = self
-                .inner
-                .encode(&pcm[pcm_at..pcm_at + frame_samples], &mut out[out_at..out_at + frame_bytes])?;
+            let written = self.inner.encode(
+                &pcm[pcm_at..pcm_at + frame_samples],
+                &mut out[out_at..out_at + frame_bytes],
+            )?;
             if written != frame_bytes {
                 return Err(EncoderError::Encode {
                     codec: CodecKind::Sbc,
@@ -188,7 +200,10 @@ impl Encoder for SbcEncoder {
                 });
             }
         }
-        Ok(Encoded { bytes: frame_bytes * self.frames_per_packet, frames: self.frames_per_packet as u32 })
+        Ok(Encoded {
+            bytes: frame_bytes * self.frames_per_packet,
+            frames: self.frames_per_packet as u32,
+        })
     }
 
     fn bitrate_kbps(&self) -> u32 {
