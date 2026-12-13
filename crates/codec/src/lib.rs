@@ -121,6 +121,8 @@ pub struct SbcEncoder {
     inner: sbc::SbcFrameEncoder,
     channels: usize,
     sample_rate: u32,
+    /// SBC frames packed into one A2DP media packet (up to 15 allowed)
+    frames_per_packet: usize,
 }
 
 impl SbcEncoder {
@@ -139,7 +141,7 @@ impl SbcEncoder {
             bitpool,
         };
         let inner = sbc::SbcFrameEncoder::new(config)?;
-        Ok(Self { inner, channels, sample_rate })
+        Ok(Self { inner, channels, sample_rate, frames_per_packet: 8 })
     }
 }
 
@@ -149,16 +151,44 @@ impl Encoder for SbcEncoder {
     }
 
     fn pcm_frames_per_encode(&self) -> usize {
+        self.inner.pcm_samples() / self.channels * self.frames_per_packet
+    }
+
+    fn pcm_frames_per_codec_frame(&self) -> usize {
         self.inner.pcm_samples() / self.channels
     }
 
     fn max_output_bytes(&self) -> usize {
-        self.inner.max_frame_len()
+        self.inner.max_frame_len() * self.frames_per_packet
     }
 
     fn encode(&mut self, pcm: &[i16], out: &mut [u8]) -> Result<Encoded, EncoderError> {
-        let bytes = self.inner.encode(pcm, out)?;
-        Ok(Encoded { bytes, frames: 1 })
+        let frame_samples = self.inner.pcm_samples();
+        let frame_bytes = self.inner.max_frame_len();
+        let needed = self.pcm_frames_per_encode() * self.channels;
+        if pcm.len() != needed {
+            return Err(EncoderError::InputLength { expected: needed, got: pcm.len() });
+        }
+        if out.len() < frame_bytes * self.frames_per_packet {
+            return Err(EncoderError::OutputTooSmall {
+                have: out.len(),
+                need: frame_bytes * self.frames_per_packet,
+            });
+        }
+        for frame in 0..self.frames_per_packet {
+            let pcm_at = frame * frame_samples;
+            let out_at = frame * frame_bytes;
+            let written = self
+                .inner
+                .encode(&pcm[pcm_at..pcm_at + frame_samples], &mut out[out_at..out_at + frame_bytes])?;
+            if written != frame_bytes {
+                return Err(EncoderError::Encode {
+                    codec: CodecKind::Sbc,
+                    what: format!("frame {frame} wrote {written} of {frame_bytes} bytes"),
+                });
+            }
+        }
+        Ok(Encoded { bytes: frame_bytes * self.frames_per_packet, frames: self.frames_per_packet as u32 })
     }
 
     fn bitrate_kbps(&self) -> u32 {
@@ -179,7 +209,7 @@ mod tests {
         let pcm = vec![0i16; enc.pcm_frames_per_encode() * 2];
         let encoded = enc.encode(&pcm, &mut out).unwrap();
         assert!(encoded.bytes > 0);
-        assert_eq!(encoded.frames, 1);
+        assert_eq!(encoded.frames, 8);
         // Bluedroid SBC sync word
         assert_eq!(out[0], 0x9C);
     }

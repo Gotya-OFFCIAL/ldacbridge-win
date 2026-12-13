@@ -950,7 +950,7 @@ use ldacbridge_codec::{AptxAdaptiveEncoder, AptxEncoder, LhdcV5Encoder};
         let mut capture = match source {
             StreamSource::Tone => None,
             StreamSource::System => {
-                let cap = ldacbridge_audio_capture::LoopbackCapture::open()
+                let cap = ldacbridge_audio_capture::LoopbackCapture::open_with_rate(sample_rate)
                     .context("WASAPI loopback capture")?;
                 let info = cap.info().clone();
                 println!(

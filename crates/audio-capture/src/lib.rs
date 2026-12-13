@@ -35,8 +35,15 @@ pub struct LoopbackCapture {
 }
 
 impl LoopbackCapture {
-    /// Open the default playback device in loopback mode.
+    /// Open the default playback device in loopback mode, resampling to
+    /// 96 kHz (the LDAC rate).
     pub fn open() -> Result<Self> {
+        Self::open_with_rate(96_000)
+    }
+
+    /// Open the default playback device in loopback mode and resample to
+    /// `output_rate` (48 kHz for SBC/AAC/aptX, 96 kHz for LDAC).
+    pub fn open_with_rate(output_rate: u32) -> Result<Self> {
         let _ = initialize_mta();
         let enumerator = DeviceEnumerator::new().map_err(|e| anyhow::anyhow!("WASAPI enumerator: {e}"))?;
         let device = enumerator
@@ -69,7 +76,7 @@ impl LoopbackCapture {
         audio_client
             .start_stream()
             .map_err(|e| anyhow::anyhow!("start loopback: {e}"))?;
-        let resampler = Resampler::new(info.sample_rate, 96_000);
+        let resampler = Resampler::new(info.sample_rate, output_rate);
         Ok(Self {
             _device: device,
             audio_client,
@@ -94,8 +101,8 @@ impl LoopbackCapture {
         }
     }
 
-    /// Drain all packets queued since the last call and return 96 kHz
-    /// interleaved stereo i16 samples.
+    /// Drain all packets queued since the last call and return interleaved
+    /// stereo i16 samples at the configured output rate.
     pub fn read_available(&mut self) -> Result<Vec<i16>> {
         let mut bytes = Vec::new();
         loop {
