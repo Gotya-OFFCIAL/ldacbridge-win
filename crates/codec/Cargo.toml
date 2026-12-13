@@ -1,0 +1,14 @@
+[package]
+name = "ldacbridge-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A2DP codec abstraction and encoders for LDACBridge-Win"
+
+[features]
+default = ["aac"]
+aac = ["dep:ldacbridge-fdkaac-sys"]
+
+[dependencies]
+thiserror.workspace = true
+ldacbridge-fdkaac-sys = { path = "../fdkaac-sys", optional = true }

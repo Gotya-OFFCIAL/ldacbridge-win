@@ -1,0 +1,9 @@
+[package]
+name = "ldacbridge-bt-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HCI packet types, opcodes and controller parsers for LDACBridge-Win"
+
+[dependencies]
+anyhow.workspace = true

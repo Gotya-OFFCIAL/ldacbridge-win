@@ -1,0 +1,11 @@
+[package]
+name = "ldacbridge-hci-usb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HCI over USB (WinUSB) transport for LDACBridge-Win"
+
+[dependencies]
+anyhow.workspace = true
+nusb.workspace = true
+ldacbridge-bt-core = { path = "../bt-core" }

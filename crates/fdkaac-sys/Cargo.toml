@@ -1,0 +1,15 @@
+[package]
+name = "ldacbridge-fdkaac-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fraunhofer FDK AAC encoder built from third_party/fdk-aac"
+
+links = "fdkaac"
+build = "build.rs"
+
+[features]
+decoder = []
+
+[build-dependencies]
+cc.workspace = true

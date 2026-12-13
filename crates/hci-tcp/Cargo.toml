@@ -1,0 +1,10 @@
+[package]
+name = "ldacbridge-hci-tcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "H4 over TCP transport for testing LDACBridge-Win against a virtual controller"
+
+[dependencies]
+anyhow.workspace = true
+ldacbridge-bt-core = { path = "../bt-core" }

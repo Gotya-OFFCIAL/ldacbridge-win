@@ -1,0 +1,14 @@
+[package]
+name = "ldacbridge-ldac-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "FFI wrapper around the AOSP libldac encoder (Sony, Apache-2.0)"
+links = "ldac"
+build = "build.rs"
+
+[dependencies]
+ldacbridge-codec = { path = "../codec" }
+
+[build-dependencies]
+cc.workspace = true
